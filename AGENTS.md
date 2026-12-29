@@ -1,6 +1,6 @@
-# Catrace Mobile — Agent Guide
+# Catrace Link — Agent Guide
 
-Android 原生「手机伴侣」：和局域网内的 Catrace 桌面端配对，上报屏幕亮灭和手机通知，并执行电脑发来的回复指令（短信 / 通知直回）。
+Android 原生 Catrace Link 客户端：和局域网内的 Catrace 桌面端配对，上报屏幕亮灭和手机通知，并执行电脑发来的回复指令（短信 / 通知直回）。
 
 协议见 [docs/protocol.md](docs/protocol.md)，架构见 [docs/architecture.md](docs/architecture.md)，工作流见 [docs/workflow.md](docs/workflow.md)。
 
@@ -39,6 +39,7 @@ node D:\workspace\Catrace-Mobile\scripts\e2e.mjs
 - Gradle wrapper 的 `distributionUrl` 指向腾讯镜像（`services.gradle.org` 本机直连不通）。
 - 模拟器 AVD：`catrace`（Pixel 6，Android 15 / API 35），用 WHPX 硬件加速。
 - 访问 `dl.google.com` 的 curl 需 `--ssl-no-revoke`（schannel 吊销检查离线）；Gradle/JVM 不受影响。
+- 安卓真机：固定无线调试端口 `<手机IP>:5555`（USB 执行 `adb tcpip 5555` 开启，重启手机后需重新开启）；安装见 `docs/workflow.md`「真机安装与调试」。
 
 ## 改动流程
 

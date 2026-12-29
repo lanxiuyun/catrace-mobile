@@ -63,7 +63,7 @@ fun HomeScreen(
             TopAppBar(
                 title = {
                     Text(
-                        "Catrace 手机伴侣",
+                        "Catrace Link",
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.SemiBold,
                     )

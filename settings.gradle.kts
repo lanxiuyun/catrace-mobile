@@ -14,5 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "CatraceMobile"
+rootProject.name = "CatraceLink"
 include(":app")

@@ -1,4 +1,4 @@
-# 手机伴侣协议 v1
+# Catrace Link 协议 v1
 
 手机只做 HTTP 客户端，主动连电脑。所有业务请求带 `Authorization: Bearer <token>`，`Content-Type: application/json`。
 

@@ -76,6 +76,38 @@ D:\tools\android-sdk\platform-tools\adb.exe shell am start -n com.catrace.mobile
 5. 跑 `verify.ps1` 与 `node scripts/e2e.mjs`；把失败当成代码问题修到通过，不跳过断言。
 6. 只有用户明确要求才 `git commit` / `git push`。
 
+## 真机安装与调试
+
+### USB 安装
+
+```powershell
+& 'D:\tools\android-sdk\platform-tools\adb.exe' devices
+& 'D:\tools\android-sdk\platform-tools\adb.exe' -s <USB 序列号> install -r 'D:\workspace\Catrace-Mobile\app\build\outputs\apk\debug\app-debug.apk'
+```
+
+### 固定无线端口（推荐日常用）
+
+系统「无线调试」在小米 / HyperOS 上会随锁屏、省电或 Wi-Fi 休眠自动断开或换端口；改用 USB 开启一次固定 TCP 端口更稳定，之后不需要配对码和 mDNS：
+
+1. 手机用 USB 连电脑，`adb devices` 确认出现 USB 序列号。
+2. 开启固定端口：
+
+```powershell
+& 'D:\tools\android-sdk\platform-tools\adb.exe' -s <USB 序列号> tcpip 5555
+Start-Sleep -Seconds 2
+& 'D:\tools\android-sdk\platform-tools\adb.exe' connect 192.168.1.100:5555
+```
+
+3. 拔掉 USB 后的安装 / 调试命令：
+
+```powershell
+& 'D:\tools\android-sdk\platform-tools\adb.exe' -s 192.168.1.100:5555 install -r 'D:\workspace\Catrace-Mobile\app\build\outputs\apk\debug\app-debug.apk'
+```
+
+- 把示例 IP `192.168.1.100` 换成手机实际 IP；IP 变化后同样替换；断连时先重跑 `adb connect 192.168.1.100:5555`。
+- 手机重启后需重新插 USB 执行一次 `adb tcpip 5555`。
+- 如果只是无线调试端口变化，可用 `adb mdns services` 查看 `_adb-tls-connect._tcp` 的新端口；若端口拒绝连接，通常说明系统已经把无线调试关掉了。
+
 ## 常见坑
 
 - `services.gradle.org` 直连不通：wrapper 已改走腾讯镜像；不要改回官方地址。

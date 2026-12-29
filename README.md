@@ -1,6 +1,6 @@
-# Catrace Mobile（Android）
+# Catrace Link（Android）
 
-Catrace 的轻量 Android 伴侣。和局域网内的 Catrace 桌面端配对后，自动：
+Catrace Link 的轻量 Android 客户端。和局域网内的 Catrace 桌面端配对后，自动：
 
 - **上报屏幕状态**：手机屏幕亮 / 灭，即 Catrace 里的「活跃」状态。
 - **转发新通知**：短信、微信等 App 通知弹出到电脑上的 Catrace。
@@ -25,10 +25,10 @@ APK：`app\build\outputs\apk\debug\app-debug.apk`。
 
 1. 安装 APK，打开应用。
 2. 授予「通知使用权」和「发送短信」权限，允许通知。
-3. 电脑 Catrace 打开「功能插件 → 手机伴侣」并启用；手机和电脑连同一个 Wi-Fi。
+3. 电脑 Catrace 打开「功能插件 → Catrace Link」并启用；手机和电脑连同一个 Wi-Fi。
 4. 配对二选一，不需要输入任何数字：
    - **手机发起**：手机配对页会自动列出局域网里的电脑，点一下电脑 → 电脑弹出「手机请求配对」窗口，点「允许」。
-   - **电脑发起**：电脑「手机伴侣」设置里点「搜索手机」，手机停在配对页 → 电脑点某台手机「发起配对」→ 手机弹出「配对请求」，点「允许」。
+   - **电脑发起**：电脑「Catrace Link」设置里点「搜索手机」，手机停在配对页 → 电脑点某台手机「发起配对」→ 手机弹出「配对请求」，点「允许」。
 5. 配对成功后服务自动启动；旧方式（手动填地址 + 令牌或粘贴 `catrace://pair?...` 链接）保留在「手动输入地址和令牌」里。
 
 协议与测试用 mock 服务器见 [docs/protocol.md](docs/protocol.md) 与 `tools/mock-catrace-server.mjs`。

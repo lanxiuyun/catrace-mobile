@@ -17,7 +17,7 @@ object Notifications {
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
         val channel = NotificationChannel(
             COMPANION_CHANNEL,
-            "手机伴侣后台服务",
+            "Catrace Link 后台服务",
             NotificationManager.IMPORTANCE_LOW,
         ).apply {
             description = "保持与 Catrace 的连接并转发手机通知"
@@ -38,7 +38,7 @@ object Notifications {
         )
         return NotificationCompat.Builder(context, COMPANION_CHANNEL)
             .setSmallIcon(R.drawable.ic_stat_catrace)
-            .setContentTitle("Catrace 手机伴侣")
+            .setContentTitle("Catrace Link")
             .setContentText(text)
             .setContentIntent(openIntent)
             .setOngoing(true)

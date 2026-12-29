@@ -348,7 +348,7 @@ fun PairScreen(
                         color = MaterialTheme.colorScheme.onSurface,
                     )
                     Text(
-                        "确保手机和电脑连接同一个 Wi-Fi，并在电脑 Catrace 的「功能插件 → 手机伴侣」里启用插件。\n在下面点一下发现的电脑，电脑会弹出配对请求，点「允许」即可；也可以由电脑发起，在手机上点「允许」。",
+                        "确保手机和电脑连接同一个 Wi-Fi，并在电脑 Catrace 的「功能插件 → Catrace Link」里启用插件。\n在下面点一下发现的电脑，电脑会弹出配对请求，点「允许」即可；也可以由电脑发起，在手机上点「允许」。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         lineHeight = 20.sp,
@@ -452,7 +452,7 @@ fun PairScreen(
                         }
 
                         discovered.isEmpty() && scanDone -> Text(
-                            "没有发现电脑。确认电脑端已启用「手机伴侣」、手机和电脑在同一个 Wi-Fi；部分路由器会隔离设备。",
+                            "没有发现电脑。确认电脑端已启用「Catrace Link」、手机和电脑在同一个 Wi-Fi；部分路由器会隔离设备。",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             lineHeight = 20.sp,
