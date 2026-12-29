@@ -1,15 +1,20 @@
 package com.catrace.mobile.core
 
+import kotlinx.serialization.Serializable
 import java.net.URI
 import java.net.URLDecoder
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 
+@Serializable
 data class PairingConfig(
     val baseUrl: String,
     val token: String,
     val desktopName: String = "",
-)
+    val deviceId: String = "",
+) {
+    val key: String get() = deviceId.ifBlank { baseUrl }
+}
 
 object PairingUri {
     const val SCHEME = "catrace"

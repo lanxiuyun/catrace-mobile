@@ -1,6 +1,8 @@
 # Catrace Link 协议 v1
 
-手机只做 HTTP 客户端，主动连电脑。所有业务请求带 `Authorization: Bearer <token>`，`Content-Type: application/json`。
+手机（或平板）只做 HTTP 客户端，主动连电脑。所有业务请求带 `Authorization: Bearer <token>`，`Content-Type: application/json`。
+
+手机端可保存多台电脑的配对列表（公司/家里多台电脑），后台服务对所有已配对电脑并行连接：每台可达的电脑分别长轮询命令、广播上报事件并双向同步活跃记录；不在同一局域网时自然只有可达的那台在线。
 
 ## 1. 配对（双向确认，无需输入配对码）
 
@@ -27,7 +29,7 @@
 3. 电脑主窗轮询待处理请求（`get_mobile_pair_requests`），弹出「手机请求配对」确认框；用户点允许/拒绝（`respond_mobile_pair_request`）。
 4. 手机轮询 `GET /v1/pair/request/<requestId>`：
    - 等待中：`{"ok":true,"state":"pending"}`
-   - 电脑允许：`{"ok":true,"state":"approved","token":"<长期令牌>","desktopName":"书房电脑","port":26527}`；手机保存 `baseUrl`、`token`、`desktopName` 并启动后台服务，电脑同时登记该设备。
+   - 电脑允许：`{"ok":true,"state":"approved","token":"<长期令牌>","desktopName":"书房电脑","deviceId":"desktop-<uuid>","port":26527}`；手机保存 `baseUrl`、`token`、`desktopName`、`deviceId`（电脑稳定设备标识）并启动后台服务，电脑同时登记该设备。
    - 电脑拒绝：`{"ok":true,"state":"rejected"}`。
    - 请求 120 秒过期；不存在返回 `404`。
 
@@ -39,7 +41,7 @@
    - 无邀请：`{"ok":true,"invite":null}`
    - 有邀请：`{"ok":true,"invite":{"id":"<uuid>","desktopName":"书房电脑"}}`
 4. 手机弹出「配对请求」确认框：
-   - 允许：`POST /v1/pair/invite/confirm`，body `{"inviteId":"<id>","deviceId":"<手机 uuid>","deviceName":"Pixel 6"}`；成功 `200 {"ok":true,"token":"...","desktopName":"书房电脑","port":26527}`，邀请作废并登记设备；过期/不匹配返回 `401`。
+   - 允许：`POST /v1/pair/invite/confirm`，body `{"inviteId":"<id>","deviceId":"<手机 uuid>","deviceName":"Pixel 6"}`；成功 `200 {"ok":true,"token":"...","desktopName":"书房电脑","deviceId":"desktop-<uuid>","port":26527}`，邀请作废并登记设备；过期/不匹配返回 `401`。
    - 拒绝：`POST /v1/pair/invite/reject`，body `{"inviteId":"<id>","deviceId":"<手机 uuid>"}`，返回 `200 {"ok":true}`。
 
 两端任何一方确认后，另一方弹出框自然关闭；配对成功后电脑端清掉对应邀请/请求。
@@ -69,7 +71,7 @@ catrace://pair?url=http%3A%2F%2F192.168.1.20%3A26527&token=<token>&name=<电脑�
 响应 `200`：
 
 ```json
-{"ok":true,"service":"catrace-mobile-bridge","version":1,"name":"书房电脑"}
+{"ok":true,"service":"catrace-mobile-bridge","version":1,"name":"书房电脑","deviceId":"desktop-<uuid>"}
 ```
 
 `401` = 令牌错误；`404` = 电脑未开启手机配对服务。
@@ -173,6 +175,35 @@ Android `NotificationListenerService` 收到新通知时上报。过滤规则：
 1. 有 `replyKey` → 在当前活跃通知中找它；有 RemoteInput 回复动作就填入正文并触发 `actionIntent`。
 2. 通知路径失败且 `channel == "sms"` 且有 `to` → 用默认 SIM 发短信（需要 `SEND_SMS` 权限）；超 160 字自动分片，等待系统发送广播结果，最多 20 秒。
 3. 其余情况返回失败。
+
+### `POST /v1/activity/sync`
+
+鉴权：需要。手机与电脑双向同步最近 7 天每个设备（`deviceId`）的逐分钟活跃记录。
+
+请求体：
+
+```json
+{
+  "deviceId": "android-<id>",
+  "deviceName": "Pixel 6",
+  "records": [
+    {
+      "deviceId": "desktop-<uuid>",
+      "days": {
+        "2026-12-30": { "known": "<base64 180 字节>", "active": "<base64 180 字节>" }
+      }
+    }
+  ]
+}
+```
+
+- `days` 的日期按 **UTC 自然日**（`YYYY-MM-DD`）；每天 1440 个分钟槽，`known` 位图标记该分钟是否有记录（1=已知，0=未知），`active` 位图标记已知分钟内是否活跃；位序为槽位 `slot` 对应字节 `slot / 8` 的 `1 << (slot % 8)`。
+- 手机发送自己已知的所有设备记录（本机的 + 从其他电脑同步来中转的），按 `deviceId` 分桶。
+- 电脑导入非自身 `deviceId` 的行（同分钟同设备 `is_active` 单调取或），清理过期对端行，返回窗口内全部设备的记录（含电脑自己的）。
+- 响应：`{"ok":true,"deviceId":"desktop-<uuid>","records":[…同上结构…]}`；手机把返回的非本机记录按 `deviceId` 合并进本地库。
+- 窗口为 `[下个整分钟 - 7 天, 下个整分钟)` 的 UTC 分钟时间戳；手机本地只保留最近 7 天记录。
+
+手机端本地记录规则：后台服务运行时每秒采样屏幕状态，累计每分钟亮屏毫秒数；当分钟结束时亮屏累计 ≥ 15 秒记为活跃、其余为休息（服务未运行的分钟不写记录，视为未知）。手机每隔约 60 秒、连接成功时和屏幕开关变化后触发一次同步；手机自己的活跃记录也纳入合并。
 
 ## 3. 失败与重试
 

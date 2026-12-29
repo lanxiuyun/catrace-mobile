@@ -21,12 +21,14 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.catrace.mobile.core.PairingConfig
 import com.catrace.mobile.core.PermissionChecks
 import com.catrace.mobile.service.CompanionRuntime
 import com.catrace.mobile.service.CompanionService
 import com.catrace.mobile.ui.CatraceTheme
 import com.catrace.mobile.ui.HomeScreen
 import com.catrace.mobile.ui.PairScreen
+import kotlinx.coroutines.delay
 
 class MainActivity : ComponentActivity() {
     private val pendingLink = mutableStateOf<String?>(null)
@@ -40,25 +42,34 @@ class MainActivity : ComponentActivity() {
                 val context = LocalContext.current
                 val app = application as CatraceApp
                 val runtime by CompanionRuntime.state.collectAsStateWithLifecycle()
-                var config by remember { mutableStateOf(app.store.config) }
+                var pairings by remember { mutableStateOf(app.store.pairings) }
                 var deviceName by remember { mutableStateOf(app.store.deviceName) }
-                var showPair by rememberSaveable { mutableStateOf(app.store.config == null) }
+                var showPair by rememberSaveable { mutableStateOf(app.store.pairings.isEmpty()) }
                 var listenerGranted by remember { mutableStateOf(false) }
                 var smsGranted by remember { mutableStateOf(false) }
                 var serviceEnabled by remember { mutableStateOf(app.store.serviceEnabled) }
+                var activityStats by remember { mutableStateOf(app.activityStore.todayStats()) }
                 val link = pendingLink.value
 
                 LaunchedEffect(link) {
                     if (link != null) showPair = true
                 }
 
+                LaunchedEffect(Unit) {
+                    while (true) {
+                        activityStats = app.activityStore.todayStats()
+                        delay(5_000L)
+                    }
+                }
+
                 LifecycleResumeEffect(Unit) {
                     listenerGranted = PermissionChecks.isNotificationListenerEnabled(context)
                     smsGranted = PermissionChecks.hasSmsPermission(context)
                     serviceEnabled = app.store.serviceEnabled
-                    config = app.store.config
+                    pairings = app.store.pairings
                     deviceName = app.store.deviceName
-                    if (app.store.config != null && app.store.serviceEnabled && !CompanionService.isRunning()) {
+                    activityStats = app.activityStore.todayStats()
+                    if (pairings.isNotEmpty() && app.store.serviceEnabled && !CompanionService.isRunning()) {
                         runCatching { CompanionService.start(context) }
                     }
                     onPauseOrDispose { }
@@ -79,18 +90,17 @@ class MainActivity : ComponentActivity() {
                     ActivityResultContracts.RequestPermission(),
                 ) { granted -> smsGranted = granted }
 
-                val currentConfig = config
-                if (showPair || currentConfig == null) {
+                if (showPair || pairings.isEmpty()) {
                     PairScreen(
                         initialLink = link,
-                        canGoBack = currentConfig != null,
+                        canGoBack = pairings.isNotEmpty(),
                         onBack = {
                             showPair = false
                             pendingLink.value = null
                         },
                         onPaired = { newConfig ->
-                            app.store.savePairing(newConfig)
-                            config = newConfig
+                            app.store.addPairing(newConfig)
+                            pairings = app.store.pairings
                             serviceEnabled = true
                             showPair = false
                             pendingLink.value = null
@@ -103,7 +113,8 @@ class MainActivity : ComponentActivity() {
                 } else {
                     HomeScreen(
                         runtime = runtime,
-                        config = currentConfig,
+                        pairings = pairings,
+                        activityStats = activityStats,
                         deviceName = deviceName,
                         defaultDeviceName = app.store.defaultDeviceName,
                         onDeviceNameChange = { name ->
@@ -124,6 +135,16 @@ class MainActivity : ComponentActivity() {
                             }
                         },
                         onRepair = { showPair = true },
+                        onRemoveComputer = { target: PairingConfig ->
+                            app.store.removePairing(target)
+                            pairings = app.store.pairings
+                            if (pairings.isEmpty()) {
+                                serviceEnabled = false
+                                CompanionService.stop(context)
+                            } else if (serviceEnabled) {
+                                CompanionService.restart(context)
+                            }
+                        },
                         onOpenListenerSettings = {
                             runCatching {
                                 context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))

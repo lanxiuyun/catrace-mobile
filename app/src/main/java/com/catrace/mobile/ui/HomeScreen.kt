@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -44,6 +45,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.catrace.mobile.core.ActivityStats
 import com.catrace.mobile.core.PairingConfig
 import com.catrace.mobile.service.CompanionRuntime
 import java.text.SimpleDateFormat
@@ -54,7 +56,8 @@ import java.util.Locale
 @Composable
 fun HomeScreen(
     runtime: CompanionRuntime.State,
-    config: PairingConfig,
+    pairings: List<PairingConfig>,
+    activityStats: ActivityStats,
     deviceName: String,
     defaultDeviceName: String,
     onDeviceNameChange: (String) -> Unit,
@@ -63,6 +66,7 @@ fun HomeScreen(
     serviceEnabled: Boolean,
     onToggleService: (Boolean) -> Unit,
     onRepair: () -> Unit,
+    onRemoveComputer: (PairingConfig) -> Unit,
     onOpenListenerSettings: () -> Unit,
     onRequestSms: () -> Unit,
 ) {
@@ -93,7 +97,8 @@ fun HomeScreen(
                 .padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            ConnectionCard(runtime, config, serviceEnabled, onToggleService, onRepair)
+            ConnectionCard(runtime, pairings, serviceEnabled, onToggleService, onRepair, onRemoveComputer)
+            TodayActivityCard(activityStats)
             DeviceNameCard(deviceName, defaultDeviceName, onDeviceNameChange)
             PhoneStatusCard(runtime)
             PermissionsCard(listenerGranted, smsGranted, onOpenListenerSettings, onRequestSms)
@@ -136,24 +141,24 @@ private fun SectionCard(
 @Composable
 private fun ConnectionCard(
     runtime: CompanionRuntime.State,
-    config: PairingConfig,
+    pairings: List<PairingConfig>,
     serviceEnabled: Boolean,
     onToggleService: (Boolean) -> Unit,
     onRepair: () -> Unit,
+    onRemoveComputer: (PairingConfig) -> Unit,
 ) {
     val connectedGreen = Color(0xFF16A34A)
     val connectingAmber = Color(0xFFF59E0B)
     val statusLabel = when {
         runtime.connected -> "已连接"
-        runtime.lastError != null -> "未连接"
         runtime.serviceRunning -> "连接中"
+        serviceEnabled -> "连接中"
         else -> "已暂停"
     }
     val statusColor = when {
         runtime.connected -> connectedGreen
-        runtime.lastError != null -> MaterialTheme.colorScheme.error
-        runtime.serviceRunning -> connectingAmber
-        else -> MaterialTheme.colorScheme.onSurfaceVariant
+        !serviceEnabled -> MaterialTheme.colorScheme.onSurfaceVariant
+        else -> connectingAmber
     }
 
     SectionCard(
@@ -179,23 +184,57 @@ private fun ConnectionCard(
                 color = statusColor,
             )
         }
-        Text(
-            config.desktopName.ifBlank { "Catrace" },
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.SemiBold,
-            color = MaterialTheme.colorScheme.onSurface,
-        )
-        Text(
-            config.baseUrl,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        runtime.lastError?.let { error ->
-            Text(
-                error,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.error,
-            )
+        pairings.forEach { pairing ->
+            val connection = runtime.connections.firstOrNull { it.baseUrl == pairing.baseUrl }
+            val connected = connection?.connected == true
+            val dotColor = when {
+                connected -> connectedGreen
+                connection?.lastError != null -> MaterialTheme.colorScheme.error
+                serviceEnabled -> connectingAmber
+                else -> MaterialTheme.colorScheme.onSurfaceVariant
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Box(
+                    Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(dotColor),
+                )
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        pairing.desktopName.ifBlank { pairing.baseUrl },
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        pairing.baseUrl,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    connection?.lastSyncAt?.let { syncedAt ->
+                        Text(
+                            "上次同步 ${formatClock(syncedAt)}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    val connectionError = connection?.lastError
+                    if (!connected && connectionError != null) {
+                        Text(
+                            connectionError,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                }
+                TextButton(onClick = { onRemoveComputer(pairing) }) {
+                    Text("移除")
+                }
+            }
         }
         OutlinedButton(
             onClick = onRepair,
@@ -203,9 +242,116 @@ private fun ConnectionCard(
             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
             modifier = Modifier.height(36.dp),
         ) {
-            Text("重新配对", fontSize = 13.sp)
+            Text("添加电脑", fontSize = 13.sp)
         }
     }
+}
+
+@Composable
+private fun TodayActivityCard(stats: ActivityStats) {
+    val activeBlue = Color(0xFF1D8BFF)
+    val restGreen = Color(0xFF22C55E)
+    val trackColor = Color(0xFFE5E7EB)
+    val recorded = stats.recordedMinutes
+    SectionCard(title = "今日活跃") {
+        Row(verticalAlignment = Alignment.Bottom) {
+            Text(
+                formatMinutes(stats.activeMinutes),
+                fontSize = 34.sp,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.weight(1f),
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                ActivityMetric("活跃占比", "${stats.activeRatio}%")
+                ActivityMetric("休息", formatMinutes(stats.restMinutes))
+                ActivityMetric("活跃时段", "${stats.activeBlocks}个")
+            }
+        }
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(8.dp)
+                .clip(RoundedCornerShape(4.dp))
+                .background(trackColor),
+        ) {
+            if (recorded > 0) {
+                Row(Modifier.fillMaxSize()) {
+                    if (stats.activeMinutes > 0) {
+                        Box(
+                            Modifier
+                                .weight(stats.activeMinutes.toFloat())
+                                .fillMaxHeight()
+                                .background(activeBlue),
+                        )
+                    }
+                    if (stats.restMinutes > 0) {
+                        Box(
+                            Modifier
+                                .weight(stats.restMinutes.toFloat())
+                                .fillMaxHeight()
+                                .background(restGreen),
+                        )
+                    }
+                }
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            LegendDot(activeBlue, "活跃")
+            Spacer(Modifier.weight(1f))
+            Text(
+                "已记录 ${formatMinutes(recorded)}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.width(10.dp))
+            LegendDot(restGreen, "休息")
+        }
+    }
+}
+
+@Composable
+private fun ActivityMetric(label: String, value: String) {
+    Column(horizontalAlignment = Alignment.End) {
+        Text(
+            label,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Text(
+            value,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+    }
+}
+
+@Composable
+private fun LegendDot(color: Color, label: String) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        Box(
+            Modifier
+                .size(7.dp)
+                .clip(CircleShape)
+                .background(color),
+        )
+        Text(
+            label,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+private fun formatMinutes(minutes: Int): String {
+    if (minutes < 60) return "${minutes}m"
+    val hours = minutes / 60
+    val rest = minutes % 60
+    return if (rest == 0) "${hours}h" else "${hours}h${rest}m"
 }
 
 @Composable

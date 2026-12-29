@@ -145,6 +145,19 @@ class CatraceClient(
         }
     }
 
+    suspend fun syncActivity(request: ActivitySyncRequest): ActivitySyncResponse = withContext(Dispatchers.IO) {
+        val payload = CatraceJson.encodeToString(ActivitySyncRequest.serializer(), request)
+        val httpRequest = requestBuilder("/v1/activity/sync")
+            .post(payload.toRequestBody(jsonMedia))
+            .build()
+        http.newCall(httpRequest).execute().use { response ->
+            val body = response.body?.string().orEmpty()
+            if (!response.isSuccessful) throw apiError(response.code)
+            runCatching { CatraceJson.decodeFromString(ActivitySyncResponse.serializer(), body) }
+                .getOrElse { throw CatraceApiException("电脑返回的活跃记录无法识别") }
+        }
+    }
+
     fun close() {
         http.dispatcher.executorService.shutdown()
         http.connectionPool.evictAll()

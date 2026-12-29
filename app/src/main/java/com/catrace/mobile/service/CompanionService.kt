@@ -10,16 +10,23 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import android.os.SystemClock
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.catrace.mobile.CatraceApp
+import com.catrace.mobile.core.ActivityStore
+import com.catrace.mobile.core.ActivitySyncCodec
+import com.catrace.mobile.core.ActivitySyncRequest
+import com.catrace.mobile.core.CatraceApiException
 import com.catrace.mobile.core.CatraceClient
 import com.catrace.mobile.core.EventType
+import com.catrace.mobile.core.MinuteRecord
 import com.catrace.mobile.core.MobileEvent
 import com.catrace.mobile.core.OutboxStore
 import com.catrace.mobile.core.PairingConfig
 import com.catrace.mobile.core.PairingStore
 import com.catrace.mobile.core.RemoteCommand
+import com.catrace.mobile.core.ScreenMinuteTracker
 import com.catrace.mobile.core.describeError
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -27,6 +34,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
@@ -36,44 +46,57 @@ class CompanionService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val wake = Channel<Unit>(Channel.CONFLATED)
     private val clientLock = Any()
+    private val connectionsLock = Any()
+    private val syncWakes = HashMap<String, Channel<Unit>>()
 
     private lateinit var store: PairingStore
+    private lateinit var activityStore: ActivityStore
     private lateinit var outbox: OutboxStore
     private lateinit var replyExecutor: ReplyExecutor
 
-    private var client: CatraceClient? = null
-    private var clientKey: String? = null
+    private val clients = HashMap<String, CatraceClient>()
+    private val connections = LinkedHashMap<String, CompanionRuntime.DesktopConnection>()
     private var lastNotificationText: String? = null
+    private var tracker: ScreenMinuteTracker? = null
 
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             reportScreenState(isScreenOn())
+            wakeAllSync()
         }
     }
 
     override fun onCreate() {
         super.onCreate()
-        store = (application as CatraceApp).store
+        val app = application as CatraceApp
+        store = app.store
+        activityStore = app.activityStore
         outbox = OutboxStore(File(filesDir, "outbox.json"))
         replyExecutor = ReplyExecutor(applicationContext)
         instance = this
 
         Notifications.ensureChannels(this)
-        val config = store.config
-        startForegroundCompat(statusText(connected = false, config = config))
-        CompanionRuntime.update {
-            it.copy(
-                serviceRunning = true,
-                connected = false,
-                desktopName = config?.desktopName.orEmpty(),
-                baseUrl = config?.baseUrl.orEmpty(),
-                lastError = null,
-            )
+        val pairings = store.pairings
+        synchronized(connectionsLock) {
+            connections.clear()
+            for (pairing in pairings) {
+                connections[pairing.baseUrl] = CompanionRuntime.DesktopConnection(
+                    key = pairing.baseUrl,
+                    name = pairing.desktopName.ifBlank { pairing.baseUrl },
+                    baseUrl = pairing.baseUrl,
+                )
+            }
         }
+        startForegroundCompat(statusTextFrom(connections.values.toList()))
+        publishState(connected = false, lastSyncAt = null, lastError = null)
         registerScreenReceiver()
         reportScreenState(isScreenOn())
+        scope.launch { trackerLoop() }
         scope.launch { drainLoop() }
-        scope.launch { pollLoop() }
+        for (pairing in pairings) {
+            scope.launch { syncLoop(pairing) }
+            scope.launch { pollLoop(pairing) }
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -88,12 +111,15 @@ class CompanionService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        tracker?.flush()?.let { settled ->
+            activityStore.upsertLocalMinute(settled.timestamp, settled.active)
+        }
+        tracker = null
         scope.cancel()
         runCatching { unregisterReceiver(screenReceiver) }
         synchronized(clientLock) {
-            client?.close()
-            client = null
-            clientKey = null
+            clients.values.forEach { it.close() }
+            clients.clear()
         }
         if (instance === this) instance = null
         CompanionRuntime.update { it.copy(serviceRunning = false, connected = false) }
@@ -113,10 +139,13 @@ class CompanionService : Service() {
         manager?.notify(NOTIFICATION_ID, Notifications.buildCompanion(this, text))
     }
 
-    private fun statusText(connected: Boolean, config: PairingConfig?): String {
-        if (config == null) return "尚未配对"
-        val name = config.desktopName.ifBlank { config.baseUrl }
-        return if (connected) "已连接 $name" else "正在连接 $name"
+    private fun statusTextFrom(connections: List<CompanionRuntime.DesktopConnection>): String {
+        if (connections.isEmpty()) return "尚未配对"
+        val connected = connections.filter { it.connected }
+        if (connected.isNotEmpty()) {
+            return "已连接 " + connected.joinToString("、") { it.name }
+        }
+        return "正在连接 " + connections.first().name
     }
 
     private fun registerScreenReceiver() {
@@ -161,13 +190,99 @@ class CompanionService : Service() {
 
     private fun apiFor(config: PairingConfig): CatraceClient = synchronized(clientLock) {
         val key = config.baseUrl + "\n" + config.token
-        val existing = client
-        if (existing != null && clientKey == key) return existing
-        existing?.close()
-        val created = CatraceClient(config.baseUrl, config.token)
-        client = created
-        clientKey = key
-        created
+        clients[key]?.let { return it }
+        CatraceClient(config.baseUrl, config.token).also { clients[key] = it }
+    }
+
+    private fun publishState(connected: Boolean, lastSyncAt: Long?, lastError: String?) {
+        val snapshot = synchronized(connectionsLock) { connections.values.toList() }
+        CompanionRuntime.update { current ->
+            val connectedNames = snapshot.filter { it.connected }.map { it.name }
+            current.copy(
+                serviceRunning = true,
+                connections = snapshot,
+                connected = connected || connectedNames.isNotEmpty(),
+                desktopName = connectedNames.firstOrNull() ?: snapshot.firstOrNull()?.name.orEmpty(),
+                baseUrl = snapshot.firstOrNull()?.baseUrl.orEmpty(),
+                lastSyncAt = lastSyncAt ?: snapshot.mapNotNull { it.lastSyncAt }.maxOrNull() ?: current.lastSyncAt,
+                lastError = lastError,
+            )
+        }
+    }
+
+    private fun updateConnection(
+        pairing: PairingConfig,
+        connected: Boolean,
+        syncedAt: Long? = null,
+        error: String? = null,
+    ) {
+        val key = pairing.baseUrl
+        val snapshot: List<CompanionRuntime.DesktopConnection>
+        synchronized(connectionsLock) {
+            val existing = connections[key]
+            val name = pairing.desktopName.ifBlank { pairing.baseUrl }
+            connections[key] = CompanionRuntime.DesktopConnection(
+                key = key,
+                name = name,
+                baseUrl = pairing.baseUrl,
+                connected = connected,
+                lastSyncAt = syncedAt ?: existing?.lastSyncAt,
+                lastError = if (connected) null else error,
+            )
+            snapshot = connections.values.toList()
+        }
+        updateNotification(statusTextFrom(snapshot))
+        val anyConnected = snapshot.any { it.connected }
+        CompanionRuntime.update { current ->
+            val connectedNames = snapshot.filter { it.connected }.map { it.name }
+            current.copy(
+                serviceRunning = true,
+                connections = snapshot,
+                connected = anyConnected,
+                desktopName = connectedNames.firstOrNull() ?: snapshot.firstOrNull()?.name.orEmpty(),
+                baseUrl = snapshot.firstOrNull()?.baseUrl.orEmpty(),
+                lastSyncAt = snapshot.mapNotNull { it.lastSyncAt }.maxOrNull() ?: current.lastSyncAt,
+                lastError = if (anyConnected) null else snapshot.firstNotNullOfOrNull { it.lastError },
+            )
+        }
+    }
+
+    private fun removeConnection(key: String) {
+        val snapshot: List<CompanionRuntime.DesktopConnection>
+        synchronized(connectionsLock) {
+            connections.remove(key)
+            syncWakes.remove(key)
+            snapshot = connections.values.toList()
+        }
+        updateNotification(statusTextFrom(snapshot))
+        publishState(
+            connected = snapshot.any { it.connected },
+            lastSyncAt = snapshot.mapNotNull { it.lastSyncAt }.maxOrNull(),
+            lastError = snapshot.firstNotNullOfOrNull { it.lastError },
+        )
+    }
+
+    private suspend fun trackerLoop() {
+        val tracker = ScreenMinuteTracker().also { this.tracker = it }
+        while (currentCoroutineContext().isActive) {
+            val now = System.currentTimeMillis()
+            val elapsed = SystemClock.elapsedRealtime()
+            val settled = tracker.onSample(now, elapsed, isScreenOn())
+            if (settled != null) {
+                activityStore.upsertLocalMinute(settled.timestamp, settled.active)
+                wakeAllSync()
+            }
+            delay(1_000L)
+        }
+    }
+
+    private fun syncChannel(baseUrl: String): Channel<Unit> = synchronized(connectionsLock) {
+        syncWakes.getOrPut(baseUrl) { Channel(Channel.CONFLATED) }
+    }
+
+    private fun wakeAllSync() {
+        val channels = synchronized(connectionsLock) { syncWakes.values.toList() }
+        channels.forEach { it.trySend(Unit) }
     }
 
     private suspend fun drainLoop() {
@@ -178,48 +293,120 @@ class CompanionService : Service() {
                 withTimeoutOrNull(2_000) { wake.receive() }
                 continue
             }
-            val config = store.config
-            if (config == null) {
+            val pairings = store.pairings
+            if (pairings.isEmpty()) {
                 withTimeoutOrNull(1_000) { wake.receive() }
                 continue
             }
-            try {
-                apiFor(config).postEvent(event)
+            var delivered = false
+            var lastError: Throwable? = null
+            for (pairing in pairings) {
+                try {
+                    apiFor(pairing).postEvent(event)
+                    delivered = true
+                    updateConnection(pairing, connected = true)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    lastError = e
+                    updateConnection(pairing, connected = false, error = describeError(e))
+                }
+            }
+            if (delivered) {
                 outbox.removeById(event.id)
                 backoff = 1_000L
-                markConnected(config)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                markDisconnected(e)
+            } else {
+                if (lastError != null) {
+                    CompanionRuntime.update { it.copy(lastError = describeError(lastError)) }
+                }
                 withTimeoutOrNull(backoff) { wake.receive() }
                 backoff = (backoff * 2).coerceAtMost(30_000L)
             }
         }
     }
 
-    private suspend fun pollLoop() {
+    private suspend fun syncLoop(initial: PairingConfig) {
+        val baseUrl = initial.baseUrl
+        val channel = syncChannel(baseUrl)
         var backoff = 1_000L
-        while (true) {
-            val config = store.config
-            if (config == null) {
-                withTimeoutOrNull(2_000) { wake.receive() }
-                continue
+        while (currentCoroutineContext().isActive) {
+            val pairing = store.pairings.firstOrNull { it.baseUrl == baseUrl }
+            if (pairing == null) {
+                removeConnection(baseUrl)
+                break
             }
             try {
-                val commands = apiFor(config).pollCommands(store.deviceId, POLL_WAIT_SECONDS)
+                runActivitySync(pairing)
+                updateConnection(pairing, connected = true, syncedAt = System.currentTimeMillis())
                 backoff = 1_000L
-                markConnected(config)
+                withTimeoutOrNull(SYNC_INTERVAL_MS) { channel.receive() }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Older desktops without the sync endpoint keep working for notifications.
+                val unsupported = e is CatraceApiException && (e.status == 404 || e.status == 405)
+                if (!unsupported) {
+                    updateConnection(pairing, connected = false, error = describeError(e))
+                }
+                val waitMs = if (unsupported) 300_000L else backoff
+                withTimeoutOrNull(waitMs) { channel.receive() }
+                if (!unsupported) backoff = (backoff * 2).coerceAtMost(30_000L)
+            }
+        }
+    }
+
+    private suspend fun pollLoop(initial: PairingConfig) {
+        val baseUrl = initial.baseUrl
+        var backoff = 1_000L
+        var announcedConnected = false
+        while (currentCoroutineContext().isActive) {
+            val pairing = store.pairings.firstOrNull { it.baseUrl == baseUrl }
+            if (pairing == null) {
+                removeConnection(baseUrl)
+                break
+            }
+            try {
+                val commands = apiFor(pairing).pollCommands(store.deviceId, POLL_WAIT_SECONDS)
+                backoff = 1_000L
+                updateConnection(pairing, connected = true)
+                if (!announcedConnected) {
+                    announcedConnected = true
+                    reportScreenState(isScreenOn())
+                }
                 for (command in commands) {
                     scope.launch { executeCommand(command) }
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                markDisconnected(e)
+                announcedConnected = false
+                updateConnection(pairing, connected = false, error = describeError(e))
                 withTimeoutOrNull(backoff) { wake.receive() }
                 backoff = (backoff * 2).coerceAtMost(30_000L)
             }
+        }
+    }
+
+    private suspend fun runActivitySync(pairing: PairingConfig) {
+        val nowSec = System.currentTimeMillis() / 1000
+        val (start, end) = ActivitySyncCodec.window(nowSec)
+        activityStore.pruneBefore(start)
+        val request = ActivitySyncRequest(
+            deviceId = store.deviceId,
+            deviceName = store.deviceName,
+            records = activityStore.encodeWindow(start, end),
+        )
+        val response = apiFor(pairing).syncActivity(request)
+        val imported = ArrayList<MinuteRecord>()
+        for (records in response.records) {
+            if (records.deviceId == store.deviceId) continue
+            imported.addAll(ActivitySyncCodec.decode(records, start, end))
+        }
+        if (imported.isNotEmpty()) {
+            activityStore.importRecords(imported)
+        }
+        if (pairing.deviceId.isBlank() && response.deviceId.isNotBlank()) {
+            store.updateDeviceId(pairing, response.deviceId)
         }
     }
 
@@ -247,36 +434,12 @@ class CompanionService : Service() {
         wake.trySend(Unit)
     }
 
-    private fun markConnected(config: PairingConfig) {
-        updateNotification(statusText(connected = true, config = config))
-        CompanionRuntime.update {
-            it.copy(
-                serviceRunning = true,
-                connected = true,
-                desktopName = config.desktopName,
-                baseUrl = config.baseUrl,
-                lastSyncAt = System.currentTimeMillis(),
-                lastError = null,
-            )
-        }
-    }
-
-    private fun markDisconnected(error: Throwable) {
-        updateNotification(statusText(connected = false, config = store.config))
-        CompanionRuntime.update {
-            it.copy(
-                serviceRunning = true,
-                connected = false,
-                lastError = describeError(error),
-            )
-        }
-    }
-
     companion object {
         const val ACTION_START = "com.catrace.mobile.action.START"
         const val ACTION_STOP = "com.catrace.mobile.action.STOP"
         private const val NOTIFICATION_ID = 1001
         private const val POLL_WAIT_SECONDS = 25
+        private const val SYNC_INTERVAL_MS = 60_000L
 
         @Volatile
         private var instance: CompanionService? = null

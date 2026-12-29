@@ -3,31 +3,36 @@ package com.catrace.mobile.core
 import android.content.Context
 import android.os.Build
 import android.provider.Settings
+import kotlinx.serialization.builtins.ListSerializer
 import java.util.UUID
 
 class PairingStore(context: Context) {
     private val appContext = context.applicationContext
     private val prefs = appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
-    var config: PairingConfig?
+    /** All paired desktops (office PC, home PCs, tablets...). */
+    val pairings: List<PairingConfig>
         get() {
-            val url = prefs.getString(KEY_URL, null) ?: return null
-            val token = prefs.getString(KEY_TOKEN, null) ?: return null
-            if (url.isBlank() || token.isBlank()) return null
-            return PairingConfig(url, token, prefs.getString(KEY_NAME, "").orEmpty())
+            val raw = prefs.getString(KEY_PAIRINGS, null)
+            if (raw == null) return migrateLegacyPairing()
+            return runCatching {
+                CatraceJson.decodeFromString(ListSerializer(PairingConfig.serializer()), raw)
+            }.getOrDefault(emptyList())
         }
+
+    /** Legacy single-desktop accessor kept for callers that only need "any pairing". */
+    var config: PairingConfig?
+        get() = pairings.firstOrNull()
         set(value) {
-            prefs.edit().apply {
-                if (value == null) {
-                    remove(KEY_URL)
-                    remove(KEY_TOKEN)
-                    remove(KEY_NAME)
-                } else {
-                    putString(KEY_URL, value.baseUrl)
-                    putString(KEY_TOKEN, value.token)
-                    putString(KEY_NAME, value.desktopName)
-                }
-            }.apply()
+            val current = pairings
+            val next = if (value == null) {
+                emptyList()
+            } else {
+                val key = value.key
+                val replaced = current.map { if (it.key == key) value else it }
+                if (replaced.any { it.key == key }) replaced else current + value
+            }
+            savePairings(next)
         }
 
     var serviceEnabled: Boolean
@@ -77,12 +82,68 @@ class PairingStore(context: Context) {
     }
 
     fun savePairing(config: PairingConfig) {
-        this.config = config
+        addPairing(config)
         serviceEnabled = true
+    }
+
+    fun addPairing(config: PairingConfig) {
+        val current = pairings
+        val index = current.indexOfFirst {
+            (config.deviceId.isNotBlank() && it.deviceId == config.deviceId) ||
+                it.baseUrl == config.baseUrl
+        }
+        val next = if (index >= 0) {
+            current.toMutableList().apply { set(index, config) }
+        } else {
+            current + config
+        }
+        savePairings(next)
+    }
+
+    fun updateDeviceId(config: PairingConfig, deviceId: String) {
+        if (deviceId.isBlank()) return
+        val current = pairings
+        val index = current.indexOfFirst { it.key == config.key }
+        if (index < 0) return
+        val updated = current.toMutableList()
+        updated[index] = updated[index].copy(deviceId = deviceId)
+        savePairings(updated)
+    }
+
+    fun removePairing(config: PairingConfig) {
+        savePairings(pairings.filter { it.baseUrl != config.baseUrl })
+    }
+
+    fun savePairings(list: List<PairingConfig>) {
+        val raw = CatraceJson.encodeToString(ListSerializer(PairingConfig.serializer()), list)
+        prefs.edit().putString(KEY_PAIRINGS, raw).apply()
+    }
+
+    private fun migrateLegacyPairing(): List<PairingConfig> {
+        val url = prefs.getString(KEY_URL, null)
+        val token = prefs.getString(KEY_TOKEN, null)
+        val legacy = if (!url.isNullOrBlank() && !token.isNullOrBlank()) {
+            listOf(PairingConfig(url, token, prefs.getString(KEY_NAME, "").orEmpty()))
+        } else {
+            emptyList()
+        }
+        prefs.edit().apply {
+            if (legacy.isNotEmpty()) {
+                putString(
+                    KEY_PAIRINGS,
+                    CatraceJson.encodeToString(ListSerializer(PairingConfig.serializer()), legacy),
+                )
+            }
+            remove(KEY_URL)
+            remove(KEY_TOKEN)
+            remove(KEY_NAME)
+        }.apply()
+        return legacy
     }
 
     private companion object {
         const val PREFS = "catrace_mobile"
+        const val KEY_PAIRINGS = "pairings"
         const val KEY_URL = "base_url"
         const val KEY_TOKEN = "token"
         const val KEY_NAME = "desktop_name"

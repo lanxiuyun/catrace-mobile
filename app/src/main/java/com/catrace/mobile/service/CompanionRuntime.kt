@@ -13,6 +13,15 @@ object CompanionRuntime {
         val isError: Boolean = false,
     )
 
+    data class DesktopConnection(
+        val key: String,
+        val name: String,
+        val baseUrl: String,
+        val connected: Boolean = false,
+        val lastSyncAt: Long? = null,
+        val lastError: String? = null,
+    )
+
     data class State(
         val serviceRunning: Boolean = false,
         val connected: Boolean = false,
@@ -22,6 +31,7 @@ object CompanionRuntime {
         val screenOn: Boolean? = null,
         val lastSyncAt: Long? = null,
         val lastError: String? = null,
+        val connections: List<DesktopConnection> = emptyList(),
         val activity: List<Activity> = emptyList(),
     )
 

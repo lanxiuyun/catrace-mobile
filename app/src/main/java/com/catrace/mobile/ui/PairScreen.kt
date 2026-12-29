@@ -163,6 +163,7 @@ fun PairScreen(
                                     baseUrl = desktop.url,
                                     token = status.token,
                                     desktopName = status.desktopName?.trim()?.takeIf { it.isNotEmpty() } ?: desktop.name,
+                                    deviceId = status.deviceId.orEmpty(),
                                 ),
                             )
                             return@launch
@@ -205,6 +206,7 @@ fun PairScreen(
                                 baseUrl = pending.desktop.url,
                                 token = response.token,
                                 desktopName = response.desktopName?.trim()?.takeIf { it.isNotEmpty() } ?: pending.desktop.name,
+                                deviceId = response.deviceId.orEmpty(),
                             ),
                         )
                     }.onFailure { throwable ->
@@ -237,7 +239,10 @@ fun PairScreen(
             }
             manualBusy = false
             result.onSuccess { pong ->
-                val named = if (config.desktopName.isBlank()) config.copy(desktopName = pong.name.orEmpty()) else config
+                val named = config.copy(
+                    desktopName = config.desktopName.ifBlank { pong.name.orEmpty() },
+                    deviceId = config.deviceId.ifBlank { pong.deviceId.orEmpty() },
+                )
                 onPaired(named)
             }.onFailure { throwable ->
                 manualError = describeError(throwable)

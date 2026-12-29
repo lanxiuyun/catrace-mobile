@@ -59,6 +59,7 @@ data class PingResponse(
     val service: String = "",
     val version: Int? = null,
     val name: String? = null,
+    val deviceId: String? = null,
 )
 
 @Serializable
@@ -73,6 +74,7 @@ data class PairResponse(
     val ok: Boolean = false,
     val token: String = "",
     val desktopName: String? = null,
+    val deviceId: String? = null,
     val port: Int? = null,
 )
 
@@ -95,6 +97,7 @@ data class PairRequestStatus(
     val state: String = "",
     val token: String = "",
     val desktopName: String? = null,
+    val deviceId: String? = null,
     val port: Int? = null,
     val error: String? = null,
 )
@@ -123,3 +126,45 @@ data class PairInviteReject(
     val inviteId: String,
     val deviceId: String,
 )
+
+@Serializable
+data class ActivityDayBitmap(
+    val known: String = "",
+    val active: String = "",
+)
+
+@Serializable
+data class ActivityDeviceRecords(
+    val deviceId: String = "",
+    val days: Map<String, ActivityDayBitmap> = emptyMap(),
+)
+
+@Serializable
+data class ActivitySyncRequest(
+    val deviceId: String,
+    val deviceName: String,
+    val records: List<ActivityDeviceRecords> = emptyList(),
+)
+
+@Serializable
+data class ActivitySyncResponse(
+    val ok: Boolean = false,
+    val deviceId: String = "",
+    val records: List<ActivityDeviceRecords> = emptyList(),
+)
+
+data class MinuteRecord(
+    val deviceId: String,
+    val timestamp: Long,
+    val active: Boolean,
+)
+
+data class ActivityStats(
+    val activeMinutes: Int = 0,
+    val restMinutes: Int = 0,
+    val activeBlocks: Int = 0,
+) {
+    val recordedMinutes: Int get() = activeMinutes + restMinutes
+    val activeRatio: Int
+        get() = if (recordedMinutes <= 0) 0 else (activeMinutes * 100 / recordedMinutes)
+}

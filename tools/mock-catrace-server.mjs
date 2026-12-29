@@ -34,6 +34,8 @@ const PAIR_CODE = String(args.code ?? process.env.MOCK_PAIR_CODE ?? '123456')
 const DISCOVERY_PORT = Number(args.discoveryPort ?? process.env.MOCK_DISCOVERY_PORT ?? 26528)
 const AUTO_APPROVE = args.autoApprove === true || args.autoApprove === 'true'
 
+const DESKTOP_ID = args.desktopId ?? process.env.MOCK_DESKTOP_ID ?? 'mock-desktop-1'
+
 const state = {
   events: [],
   queue: [],
@@ -41,6 +43,8 @@ const state = {
   seq: 0,
   pairRequests: [],
   invites: [],
+  syncRecords: new Map(),
+  syncRequests: 0,
 }
 
 function log(...parts) {
@@ -181,6 +185,8 @@ const server = http.createServer(async (req, res) => {
         eventCount: state.events.length,
         queuedCommands: state.queue.length,
         waitingDevices: state.waiters.map((w) => w.deviceId),
+        syncRequests: state.syncRequests,
+        syncedDevices: [...state.syncRecords.keys()],
       })
     }
 
@@ -201,7 +207,7 @@ const server = http.createServer(async (req, res) => {
       const request = state.pairRequests.find((item) => item.id === id)
       if (!request) return json(res, 404, { ok: false, error: 'not found' })
       if (request.state === 'approved') {
-        return json(res, 200, { ok: true, state: 'approved', token: TOKEN, desktopName: NAME, port: PORT })
+        return json(res, 200, { ok: true, state: 'approved', token: TOKEN, desktopName: NAME, deviceId: DESKTOP_ID, port: PORT })
       }
       return json(res, 200, { ok: true, state: request.state })
     }
@@ -218,7 +224,7 @@ const server = http.createServer(async (req, res) => {
       const index = state.invites.findIndex((item) => item.id === body.inviteId && item.deviceId === body.deviceId)
       if (index < 0) return json(res, 401, { ok: false, error: '配对请求已过期' })
       state.invites.splice(index, 1)
-      return json(res, 200, { ok: true, token: TOKEN, desktopName: NAME, port: PORT })
+      return json(res, 200, { ok: true, token: TOKEN, desktopName: NAME, deviceId: DESKTOP_ID, port: PORT })
     }
 
     if (path === '/v1/pair/invite/reject' && method === 'POST') {
@@ -229,7 +235,25 @@ const server = http.createServer(async (req, res) => {
 
     if (path === '/v1/ping' && method === 'GET') {
       if (!authorized(req)) return json(res, 401, { ok: false, error: 'unauthorized' })
-      return json(res, 200, { ok: true, service: 'catrace-mobile-bridge', version: 1, name: NAME })
+      return json(res, 200, { ok: true, service: 'catrace-mobile-bridge', version: 1, name: NAME, deviceId: DESKTOP_ID })
+    }
+
+    if (path === '/v1/activity/sync' && method === 'POST') {
+      if (!authorized(req)) return json(res, 401, { ok: false, error: 'unauthorized' })
+      const body = await readJson(req)
+      if (!body || typeof body !== 'object' || !Array.isArray(body.records)) {
+        return json(res, 400, { ok: false, error: 'invalid sync payload' })
+      }
+      state.syncRequests += 1
+      for (const device of body.records) {
+        if (!device || typeof device.deviceId !== 'string' || !device.deviceId.trim()) continue
+        if (device.deviceId === DESKTOP_ID) continue
+        state.syncRecords.set(device.deviceId, device.days || {})
+      }
+      state.syncRecords.set(DESKTOP_ID, state.syncRecords.get(DESKTOP_ID) || {})
+      const records = [...state.syncRecords.entries()].map(([deviceId, days]) => ({ deviceId, days }))
+      log(`activity sync from ${body.deviceId || '(unknown)'} -> ${records.length} device records`)
+      return json(res, 200, { ok: true, deviceId: DESKTOP_ID, records })
     }
 
     if (path === '/v1/mobile/events' && method === 'POST') {
