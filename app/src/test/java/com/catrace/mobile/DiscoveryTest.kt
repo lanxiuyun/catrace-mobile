@@ -1,8 +1,11 @@
 package com.catrace.mobile
 
+import com.catrace.mobile.core.CatraceJson
 import com.catrace.mobile.core.Discovery
+import com.catrace.mobile.core.PhoneAnnounce
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DiscoveryTest {
@@ -26,4 +29,20 @@ class DiscoveryTest {
         assertNull(Discovery.parseResponse("""{"service":"catrace-mobile-bridge","name":"x","port":0}""", "10.0.0.5"))
         assertNull(Discovery.parseResponse("not json", "10.0.0.5"))
     }
+    @Test
+    fun phoneAnnounceAlwaysEncodesServiceAndVersion() {
+        val json = CatraceJson.encodeToString(
+            PhoneAnnounce.serializer(),
+            PhoneAnnounce(
+                service = "catrace-mobile-app",
+                version = 1,
+                deviceId = "dev-1",
+                deviceName = "Pixel 6",
+            ),
+        )
+        assertTrue(json.contains("\"service\":\"catrace-mobile-app\""))
+        assertTrue(json.contains("\"version\":1"))
+        assertTrue(json.contains("\"deviceId\":\"dev-1\""))
+    }
+
 }

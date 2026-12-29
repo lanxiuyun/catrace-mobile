@@ -120,8 +120,8 @@ object Discovery {
 
 @Serializable
 data class PhoneAnnounce(
-    val service: String = "catrace-mobile-app",
-    val version: Int = 1,
+    val service: String,
+    val version: Int,
     val deviceId: String,
     val deviceName: String,
     val pairing: Boolean = true,
@@ -165,7 +165,12 @@ class PhoneAnnouncer(
         socket = sock
         val payload = CatraceJson.encodeToString(
             PhoneAnnounce.serializer(),
-            PhoneAnnounce(deviceId = deviceId, deviceName = deviceName),
+            PhoneAnnounce(
+                service = "catrace-mobile-app",
+                version = 1,
+                deviceId = deviceId,
+                deviceName = deviceName,
+            ),
         ).toByteArray(Charsets.UTF_8)
         val buffer = ByteArray(1024)
         while (running) {
