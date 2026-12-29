@@ -37,6 +37,89 @@ class CatraceClient(
         }
     }
 
+    suspend fun createPairRequest(deviceId: String, deviceName: String): PairRequestCreated = withContext(Dispatchers.IO) {
+        val payload = CatraceJson.encodeToString(
+            PairRequestBody.serializer(),
+            PairRequestBody(deviceId = deviceId, deviceName = deviceName),
+        )
+        val request = Request.Builder()
+            .url("$baseUrl/v1/pair/request")
+            .header("Accept", "application/json")
+            .post(payload.toRequestBody(jsonMedia))
+            .build()
+        http.newCall(request).execute().use { response ->
+            val body = response.body?.string().orEmpty()
+            if (!response.isSuccessful) throw apiError(response.code)
+            runCatching { CatraceJson.decodeFromString(PairRequestCreated.serializer(), body) }
+                .getOrElse { throw CatraceApiException("电脑返回的数据无法识别") }
+                .also { if (!it.ok || it.requestId.isBlank()) throw CatraceApiException("电脑没有接受配对请求") }
+        }
+    }
+
+    suspend fun pairRequestStatus(requestId: String): PairRequestStatus = withContext(Dispatchers.IO) {
+        val request = Request.Builder()
+            .url("$baseUrl/v1/pair/request/${encode(requestId)}")
+            .header("Accept", "application/json")
+            .get()
+            .build()
+        http.newCall(request).execute().use { response ->
+            val body = response.body?.string().orEmpty()
+            if (response.code == 404) throw CatraceApiException("配对请求已过期")
+            if (!response.isSuccessful) throw apiError(response.code)
+            runCatching { CatraceJson.decodeFromString(PairRequestStatus.serializer(), body) }
+                .getOrElse { throw CatraceApiException("电脑返回的数据无法识别") }
+        }
+    }
+
+    suspend fun pollPairInvite(deviceId: String): PairInvite? = withContext(Dispatchers.IO) {
+        val request = Request.Builder()
+            .url("$baseUrl/v1/pair/invite?deviceId=${encode(deviceId)}")
+            .header("Accept", "application/json")
+            .get()
+            .build()
+        http.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) return@use null
+            val body = response.body?.string().orEmpty()
+            runCatching { CatraceJson.decodeFromString(PairInviteEnvelope.serializer(), body).invite }.getOrNull()
+        }
+    }
+
+    suspend fun confirmPairInvite(inviteId: String, deviceId: String, deviceName: String): PairResponse = withContext(Dispatchers.IO) {
+        val payload = CatraceJson.encodeToString(
+            PairInviteConfirm.serializer(),
+            PairInviteConfirm(inviteId = inviteId, deviceId = deviceId, deviceName = deviceName),
+        )
+        val request = Request.Builder()
+            .url("$baseUrl/v1/pair/invite/confirm")
+            .header("Accept", "application/json")
+            .post(payload.toRequestBody(jsonMedia))
+            .build()
+        http.newCall(request).execute().use { response ->
+            val body = response.body?.string().orEmpty()
+            if (response.code == 401) throw CatraceApiException("配对请求已过期", 401)
+            if (!response.isSuccessful) throw apiError(response.code)
+            val parsed = runCatching { CatraceJson.decodeFromString(PairResponse.serializer(), body) }
+                .getOrElse { throw CatraceApiException("电脑返回的数据无法识别") }
+            if (!parsed.ok || parsed.token.isBlank()) throw CatraceApiException("配对失败，请重试")
+            parsed
+        }
+    }
+
+    suspend fun rejectPairInvite(inviteId: String, deviceId: String) = withContext(Dispatchers.IO) {
+        val payload = CatraceJson.encodeToString(
+            PairInviteReject.serializer(),
+            PairInviteReject(inviteId = inviteId, deviceId = deviceId),
+        )
+        val request = Request.Builder()
+            .url("$baseUrl/v1/pair/invite/reject")
+            .header("Accept", "application/json")
+            .post(payload.toRequestBody(jsonMedia))
+            .build()
+        http.newCall(request).execute().use { response ->
+            response.body?.string()
+        }
+    }
+
     suspend fun postEvent(event: MobileEvent) = withContext(Dispatchers.IO) {
         val payload = CatraceJson.encodeToString(MobileEvent.serializer(), event)
         val request = requestBuilder("/v1/mobile/events")

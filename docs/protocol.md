@@ -2,9 +2,51 @@
 
 手机只做 HTTP 客户端，主动连电脑。所有业务请求带 `Authorization: Bearer <token>`，`Content-Type: application/json`。
 
-## 1. 配对
+## 1. 配对（双向确认，无需输入配对码）
 
-电脑生成配对链接（二维码 / 复制粘贴）：
+### 1.1 局域网发现（UDP `26528`）
+
+手机与电脑两端都可以主动发现对方；发现报文都发往广播地址 `255.255.255.255:26528`（同时补发各网卡广播地址），约每 400–500ms 重发、总超时 1.5–2.5 秒，收到单播应答即收集：
+
+- **手机发现电脑**：手机发送 `{"service":"catrace-mobile-discover","version":1}`；电脑（插件启用时）单播回复
+  `{"service":"catrace-mobile-bridge","version":1,"name":"书房电脑","port":26527,"pairing":true}`。
+  手机用回复来源 IP + `port` 得到 `http://<ip>:<port>`。
+- **电脑发现手机**：电脑发送 `{"service":"catrace-phone-discover","version":1}`；手机 App 打开并停在配对页时（`PhoneAnnouncer` 监听 UDP 26528）单播回复
+  `{"service":"catrace-mobile-app","version":1,"deviceId":"<uuid>","deviceName":"Pixel 6","pairing":true}`。
+
+### 1.2 手机端发起：点电脑 → 电脑弹窗允许
+
+1. 手机列出发现的电脑，用户点选一台。
+2. 手机调用 `POST /v1/pair/request`（无需 Bearer）：
+
+```json
+{"deviceId":"<手机 uuid>","deviceName":"Pixel 6"}
+```
+
+响应 `200`：`{"ok":true,"requestId":"<uuid>","desktopName":"书房电脑"}`。
+3. 电脑主窗轮询待处理请求（`get_mobile_pair_requests`），弹出「手机请求配对」确认框；用户点允许/拒绝（`respond_mobile_pair_request`）。
+4. 手机轮询 `GET /v1/pair/request/<requestId>`：
+   - 等待中：`{"ok":true,"state":"pending"}`
+   - 电脑允许：`{"ok":true,"state":"approved","token":"<长期令牌>","desktopName":"书房电脑","port":26527}`；手机保存 `baseUrl`、`token`、`desktopName` 并启动后台服务，电脑同时登记该设备。
+   - 电脑拒绝：`{"ok":true,"state":"rejected"}`。
+   - 请求 120 秒过期；不存在返回 `404`。
+
+### 1.3 电脑端发起：点手机 → 手机弹窗允许
+
+1. 电脑设置页点「搜索手机」（`discover_mobile_phones`），列出应答的手机。
+2. 用户点某台手机的「发起配对」（`send_mobile_pair_invite`），电脑为该 `deviceId` 记下邀请（120 秒有效，重复发起会替换旧邀请）。
+3. 手机停在配对页时会对发现的每台电脑轮询 `GET /v1/pair/invite?deviceId=<手机 uuid>`：
+   - 无邀请：`{"ok":true,"invite":null}`
+   - 有邀请：`{"ok":true,"invite":{"id":"<uuid>","desktopName":"书房电脑"}}`
+4. 手机弹出「配对请求」确认框：
+   - 允许：`POST /v1/pair/invite/confirm`，body `{"inviteId":"<id>","deviceId":"<手机 uuid>","deviceName":"Pixel 6"}`；成功 `200 {"ok":true,"token":"...","desktopName":"书房电脑","port":26527}`，邀请作废并登记设备；过期/不匹配返回 `401`。
+   - 拒绝：`POST /v1/pair/invite/reject`，body `{"inviteId":"<id>","deviceId":"<手机 uuid>"}`，返回 `200 {"ok":true}`。
+
+两端任何一方确认后，另一方弹出框自然关闭；配对成功后电脑端清掉对应邀请/请求。
+
+### 1.4 配对链接 / 手动输入（兜底）
+
+电脑仍可展示配对链接：
 
 ```text
 catrace://pair?url=http%3A%2F%2F192.168.1.20%3A26527&token=<token>&name=<电脑名称>
@@ -16,8 +58,7 @@ catrace://pair?url=http%3A%2F%2F192.168.1.20%3A26527&token=<token>&name=<电脑�
 | `token` | 是 | 32+ 字符随机令牌，后续所有请求的 Bearer |
 | `name` | 否 | 电脑显示名，配对成功后显示在手机上 |
 
-手机也可以手动输入地址 + 令牌（`PairingScreen`），校验逻辑与链接一致。
-配对时手机调用 `GET /v1/ping` 验证地址和令牌，成功才保存并启动后台服务。
+手机也可以手动输入地址 + 令牌，配对时调用 `GET /v1/ping` 验证地址和令牌，成功才保存并启动后台服务。
 
 ## 2. 端点
 

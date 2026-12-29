@@ -60,3 +60,66 @@ data class PingResponse(
     val version: Int? = null,
     val name: String? = null,
 )
+
+@Serializable
+data class PairRequest(
+    val deviceId: String,
+    val deviceName: String,
+    val code: String,
+)
+
+@Serializable
+data class PairResponse(
+    val ok: Boolean = false,
+    val token: String = "",
+    val desktopName: String? = null,
+    val port: Int? = null,
+)
+
+@Serializable
+data class PairRequestBody(
+    val deviceId: String,
+    val deviceName: String,
+)
+
+@Serializable
+data class PairRequestCreated(
+    val ok: Boolean = false,
+    val requestId: String = "",
+    val desktopName: String? = null,
+)
+
+@Serializable
+data class PairRequestStatus(
+    val ok: Boolean = true,
+    val state: String = "",
+    val token: String = "",
+    val desktopName: String? = null,
+    val port: Int? = null,
+    val error: String? = null,
+)
+
+@Serializable
+data class PairInvite(
+    val id: String,
+    val desktopName: String? = null,
+)
+
+@Serializable
+data class PairInviteEnvelope(
+    val ok: Boolean = true,
+    val invite: PairInvite? = null,
+)
+
+@Serializable
+data class PairInviteConfirm(
+    val inviteId: String,
+    val deviceId: String,
+    val deviceName: String,
+)
+
+@Serializable
+data class PairInviteReject(
+    val inviteId: String,
+    val deviceId: String,
+)

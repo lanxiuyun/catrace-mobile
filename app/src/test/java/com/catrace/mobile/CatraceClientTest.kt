@@ -148,4 +148,59 @@ class CatraceClientTest {
             client.close()
         }
     }
+
+    @Test
+    fun createPairRequestAndStatusUseUnoauthenticatedEndpoints() = runBlocking {
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"ok":true,"requestId":"req-1","desktopName":"书房电脑"}"""))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"ok":true,"state":"approved","token":"paired-token","desktopName":"书房电脑","port":26527}"""))
+        val client = client()
+        try {
+            val created = client.createPairRequest("dev-1", "Pixel 6")
+            assertEquals("req-1", created.requestId)
+            val first = server.takeRequest()
+            assertEquals("/v1/pair/request", first.path)
+            assertEquals(null, first.getHeader("Authorization"))
+            val body = first.body.readUtf8()
+            assertEquals(true, body.contains("\"deviceId\":\"dev-1\""))
+            assertEquals(true, body.contains("\"deviceName\":\"Pixel 6\""))
+
+            val status = client.pairRequestStatus("req-1")
+            assertEquals("approved", status.state)
+            assertEquals("paired-token", status.token)
+            assertEquals("书房电脑", status.desktopName)
+            val second = server.takeRequest()
+            assertEquals("/v1/pair/request/req-1", second.path)
+        } finally {
+            client.close()
+        }
+    }
+
+    @Test
+    fun pairInviteEndpointsParseAndConfirm() = runBlocking {
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"ok":true,"invite":{"id":"inv-1","desktopName":"书房电脑"}}"""))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"ok":true,"invite":null}"""))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"ok":true,"token":"paired-token","desktopName":"书房电脑","port":26527}"""))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"ok":true}"""))
+        val client = client()
+        try {
+            val invite = client.pollPairInvite("dev-1")
+            assertEquals("inv-1", invite?.id)
+            val request = server.takeRequest()
+            assertEquals("/v1/pair/invite?deviceId=dev-1", request.path)
+            assertEquals(null, client.pollPairInvite("dev-1"))
+            assertEquals("/v1/pair/invite?deviceId=dev-1", server.takeRequest().path)
+
+            val confirmed = client.confirmPairInvite("inv-1", "dev-1", "Pixel 6")
+            assertEquals("paired-token", confirmed.token)
+            val confirmRequest = server.takeRequest()
+            assertEquals("/v1/pair/invite/confirm", confirmRequest.path)
+            val body = confirmRequest.body.readUtf8()
+            assertEquals(true, body.contains("\"inviteId\":\"inv-1\""))
+
+            client.rejectPairInvite("inv-2", "dev-1")
+            assertEquals("/v1/pair/invite/reject", server.takeRequest().path)
+        } finally {
+            client.close()
+        }
+    }
 }

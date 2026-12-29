@@ -2,6 +2,7 @@
 // Minimal Catrace Desktop Mobile Bridge mock for development and emulator E2E tests.
 // Protocol is documented in docs/protocol.md.
 
+import dgram from 'node:dgram'
 import http from 'node:http'
 import { URL } from 'node:url'
 
@@ -29,12 +30,17 @@ const HOST = args.host ?? process.env.MOCK_HOST ?? '0.0.0.0'
 const TOKEN = args.token ?? process.env.MOCK_TOKEN ?? 'mock-token'
 const NAME = args.name ?? process.env.MOCK_NAME ?? 'Mock Catrace'
 const QUIET = args.quiet === true || args.quiet === 'true'
+const PAIR_CODE = String(args.code ?? process.env.MOCK_PAIR_CODE ?? '123456')
+const DISCOVERY_PORT = Number(args.discoveryPort ?? process.env.MOCK_DISCOVERY_PORT ?? 26528)
+const AUTO_APPROVE = args.autoApprove === true || args.autoApprove === 'true'
 
 const state = {
   events: [],
   queue: [],
   waiters: [],
   seq: 0,
+  pairRequests: [],
+  invites: [],
 }
 
 function log(...parts) {
@@ -130,6 +136,23 @@ const server = http.createServer(async (req, res) => {
 
   try {
     // ---- control plane (no auth; local testing only) ----
+    if (path === '/control/pair-requests' && method === 'GET') {
+      return json(res, 200, { requests: state.pairRequests })
+    }
+    if (path === '/control/pair-respond' && method === 'POST') {
+      const body = await readJson(req)
+      const request = state.pairRequests.find((item) => item.id === body.requestId)
+      if (!request) return json(res, 404, { ok: false, error: 'not found' })
+      request.state = body.approve === false ? 'rejected' : 'approved'
+      return json(res, 200, { ok: true, request })
+    }
+    if (path === '/control/invites' && method === 'POST') {
+      const body = await readJson(req)
+      const deviceId = String(body.deviceId || '')
+      const invite = { id: body.id || `inv-${++state.seq}`, deviceId }
+      state.invites.push(invite)
+      return json(res, 200, { ok: true, invite })
+    }
     if (path === '/control/events' && method === 'GET') {
       return json(res, 200, { events: state.events })
     }
@@ -142,6 +165,8 @@ const server = http.createServer(async (req, res) => {
     if (path === '/control/reset' && method === 'POST') {
       state.events = []
       state.queue = []
+      state.pairRequests = []
+      state.invites = []
       for (const waiter of state.waiters.splice(0)) {
         clearTimeout(waiter.timer)
         json(waiter.res, 200, { commands: [] })
@@ -160,6 +185,48 @@ const server = http.createServer(async (req, res) => {
     }
 
     // ---- event bridge API ----
+    if (path === '/v1/pair/request' && method === 'POST') {
+      const body = await readJson(req)
+      const deviceId = typeof body.deviceId === 'string' ? body.deviceId.trim() : ''
+      if (!deviceId) return json(res, 400, { ok: false, error: 'missing deviceId' })
+      const requestId = `req-${++state.seq}`
+      const request = { id: requestId, deviceId, deviceName: String(body.deviceName || 'Android'), state: AUTO_APPROVE ? 'approved' : 'pending' }
+      state.pairRequests.push(request)
+      log(`pair request ${requestId} from ${request.deviceName} (${deviceId})`)
+      return json(res, 200, { ok: true, requestId, desktopName: NAME })
+    }
+
+    if (path.startsWith('/v1/pair/request/') && method === 'GET') {
+      const id = decodeURIComponent(path.slice('/v1/pair/request/'.length))
+      const request = state.pairRequests.find((item) => item.id === id)
+      if (!request) return json(res, 404, { ok: false, error: 'not found' })
+      if (request.state === 'approved') {
+        return json(res, 200, { ok: true, state: 'approved', token: TOKEN, desktopName: NAME, port: PORT })
+      }
+      return json(res, 200, { ok: true, state: request.state })
+    }
+
+    if (path === '/v1/pair/invite' && method === 'GET') {
+      const deviceId = url.searchParams.get('deviceId') || ''
+      if (!deviceId) return json(res, 400, { ok: false, error: 'missing deviceId' })
+      const invite = state.invites.find((item) => item.deviceId === deviceId)
+      return json(res, 200, { ok: true, invite: invite ? { id: invite.id, desktopName: NAME } : null })
+    }
+
+    if (path === '/v1/pair/invite/confirm' && method === 'POST') {
+      const body = await readJson(req)
+      const index = state.invites.findIndex((item) => item.id === body.inviteId && item.deviceId === body.deviceId)
+      if (index < 0) return json(res, 401, { ok: false, error: '配对请求已过期' })
+      state.invites.splice(index, 1)
+      return json(res, 200, { ok: true, token: TOKEN, desktopName: NAME, port: PORT })
+    }
+
+    if (path === '/v1/pair/invite/reject' && method === 'POST') {
+      const body = await readJson(req)
+      state.invites = state.invites.filter((item) => !(item.id === body.inviteId && item.deviceId === body.deviceId))
+      return json(res, 200, { ok: true })
+    }
+
     if (path === '/v1/ping' && method === 'GET') {
       if (!authorized(req)) return json(res, 401, { ok: false, error: 'unauthorized' })
       return json(res, 200, { ok: true, service: 'catrace-mobile-bridge', version: 1, name: NAME })
@@ -220,6 +287,23 @@ const server = http.createServer(async (req, res) => {
   }
 })
 
+const discovery = dgram.createSocket('udp4')
+discovery.on('message', (msg, rinfo) => {
+  const text = msg.toString('utf8')
+  if (!text.includes('catrace-mobile-discover')) return
+  const payload = Buffer.from(
+    JSON.stringify({ service: 'catrace-mobile-bridge', version: 1, name: NAME, port: PORT, pairing: true }),
+  )
+  discovery.send(payload, rinfo.port, rinfo.address)
+  log(`discovery reply to ${rinfo.address}:${rinfo.port}`)
+})
+discovery.on('error', (error) => {
+  console.error(`[mock-catrace] discovery error: ${error.message}`)
+})
+discovery.bind(DISCOVERY_PORT, HOST, () => {
+  log(`discovery listening on udp://${HOST}:${DISCOVERY_PORT} pairCode=${PAIR_CODE}`)
+})
+
 server.listen(PORT, HOST, () => {
   log(`listening on http://${HOST}:${PORT} token=${TOKEN} name=${NAME}`)
   log(`pairing uri: catrace://pair?url=http%3A%2F%2F<host-ip>%3A${PORT}&token=${encodeURIComponent(TOKEN)}&name=${encodeURIComponent(NAME)}`)
@@ -227,6 +311,7 @@ server.listen(PORT, HOST, () => {
 
 for (const signal of ['SIGINT', 'SIGTERM']) {
   process.on(signal, () => {
+    try { discovery.close() } catch {}
     server.close(() => process.exit(0))
     setTimeout(() => process.exit(0), 500)
   })
