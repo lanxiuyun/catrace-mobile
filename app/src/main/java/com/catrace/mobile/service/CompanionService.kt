@@ -307,5 +307,11 @@ class CompanionService : Service() {
         }
 
         fun isRunning(): Boolean = instance != null
+
+        /** Re-send presence so the desktop picks up a changed device name right away. */
+        fun reportDeviceNameChanged() {
+            val service = instance ?: return
+            service.reportScreenState(service.isScreenOn())
+        }
     }
 }

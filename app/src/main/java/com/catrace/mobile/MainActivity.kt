@@ -41,6 +41,7 @@ class MainActivity : ComponentActivity() {
                 val app = application as CatraceApp
                 val runtime by CompanionRuntime.state.collectAsStateWithLifecycle()
                 var config by remember { mutableStateOf(app.store.config) }
+                var deviceName by remember { mutableStateOf(app.store.deviceName) }
                 var showPair by rememberSaveable { mutableStateOf(app.store.config == null) }
                 var listenerGranted by remember { mutableStateOf(false) }
                 var smsGranted by remember { mutableStateOf(false) }
@@ -56,6 +57,7 @@ class MainActivity : ComponentActivity() {
                     smsGranted = PermissionChecks.hasSmsPermission(context)
                     serviceEnabled = app.store.serviceEnabled
                     config = app.store.config
+                    deviceName = app.store.deviceName
                     if (app.store.config != null && app.store.serviceEnabled && !CompanionService.isRunning()) {
                         runCatching { CompanionService.start(context) }
                     }
@@ -102,6 +104,13 @@ class MainActivity : ComponentActivity() {
                     HomeScreen(
                         runtime = runtime,
                         config = currentConfig,
+                        deviceName = deviceName,
+                        defaultDeviceName = app.store.defaultDeviceName,
+                        onDeviceNameChange = { name ->
+                            app.store.saveDeviceName(name)
+                            deviceName = app.store.deviceName
+                            CompanionService.reportDeviceNameChanged()
+                        },
                         listenerGranted = listenerGranted,
                         smsGranted = smsGranted,
                         serviceEnabled = serviceEnabled,

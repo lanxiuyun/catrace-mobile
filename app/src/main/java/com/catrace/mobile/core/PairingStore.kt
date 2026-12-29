@@ -2,10 +2,12 @@ package com.catrace.mobile.core
 
 import android.content.Context
 import android.os.Build
+import android.provider.Settings
 import java.util.UUID
 
 class PairingStore(context: Context) {
-    private val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    private val appContext = context.applicationContext
+    private val prefs = appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
     var config: PairingConfig?
         get() {
@@ -36,15 +38,43 @@ class PairingStore(context: Context) {
         get() {
             val existing = prefs.getString(KEY_DEVICE_ID, null)
             if (!existing.isNullOrBlank()) return existing
-            val id = UUID.randomUUID().toString()
+            // ANDROID_ID survives reinstall for the same app signing key and user, so the
+            // desktop keeps one device record instead of creating a new UUID after reinstall.
+            val stable = runCatching {
+                Settings.Secure.getString(appContext.contentResolver, Settings.Secure.ANDROID_ID)
+            }.getOrNull()?.takeIf { it.isNotBlank() && it != "9774d56d682e549c" }
+            val id = stable?.let { "android-$it" } ?: UUID.randomUUID().toString()
             prefs.edit().putString(KEY_DEVICE_ID, id).apply()
             return id
         }
 
-    val deviceName: String
-        get() = prefs.getString(KEY_DEVICE_NAME, null)?.takeIf { it.isNotBlank() }
+    val customDeviceName: String
+        get() = prefs.getString(KEY_DEVICE_NAME, null)?.trim().orEmpty()
+
+    val defaultDeviceName: String
+        get() = systemDeviceName()
             ?: Build.MODEL?.takeIf { it.isNotBlank() }
             ?: "Android"
+
+    val deviceName: String
+        get() = customDeviceName.ifBlank { defaultDeviceName }
+
+    fun saveDeviceName(name: String) {
+        val cleaned = name.trim().take(60)
+        prefs.edit().apply {
+            if (cleaned.isBlank()) remove(KEY_DEVICE_NAME) else putString(KEY_DEVICE_NAME, cleaned)
+        }.apply()
+    }
+
+    private fun systemDeviceName(): String? {
+        val resolver = appContext.contentResolver
+        val candidates = listOf(
+            runCatching { Settings.Global.getString(resolver, Settings.Global.DEVICE_NAME) }.getOrNull(),
+            runCatching { Settings.Secure.getString(resolver, "bluetooth_name") }.getOrNull(),
+            runCatching { Settings.Global.getString(resolver, "device_name") }.getOrNull(),
+        )
+        return candidates.firstOrNull { !it.isNullOrBlank() }?.trim()?.take(60)
+    }
 
     fun savePairing(config: PairingConfig) {
         this.config = config

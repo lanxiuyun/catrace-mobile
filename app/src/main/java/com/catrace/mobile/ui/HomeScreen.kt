@@ -23,7 +23,9 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Button
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -31,6 +33,10 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -49,6 +55,9 @@ import java.util.Locale
 fun HomeScreen(
     runtime: CompanionRuntime.State,
     config: PairingConfig,
+    deviceName: String,
+    defaultDeviceName: String,
+    onDeviceNameChange: (String) -> Unit,
     listenerGranted: Boolean,
     smsGranted: Boolean,
     serviceEnabled: Boolean,
@@ -85,6 +94,7 @@ fun HomeScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             ConnectionCard(runtime, config, serviceEnabled, onToggleService, onRepair)
+            DeviceNameCard(deviceName, defaultDeviceName, onDeviceNameChange)
             PhoneStatusCard(runtime)
             PermissionsCard(listenerGranted, smsGranted, onOpenListenerSettings, onRequestSms)
             ActivityCard(runtime.activity)
@@ -194,6 +204,81 @@ private fun ConnectionCard(
             modifier = Modifier.height(36.dp),
         ) {
             Text("重新配对", fontSize = 13.sp)
+        }
+    }
+}
+
+@Composable
+private fun DeviceNameCard(
+    deviceName: String,
+    defaultDeviceName: String,
+    onDeviceNameChange: (String) -> Unit,
+) {
+    var editing by remember { mutableStateOf(false) }
+    var draft by remember(deviceName) { mutableStateOf(deviceName) }
+    SectionCard(
+        title = "设备名称",
+        trailing = {
+            TextButton(
+                onClick = {
+                    if (editing) {
+                        draft = deviceName
+                        editing = false
+                    } else {
+                        draft = deviceName
+                        editing = true
+                    }
+                },
+            ) {
+                Text(if (editing) "取消" else "修改")
+            }
+        },
+    ) {
+        if (editing) {
+            OutlinedTextField(
+                value = draft,
+                onValueChange = { draft = it.take(60) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+                placeholder = { Text(defaultDeviceName) },
+                shape = RoundedCornerShape(12.dp),
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+            ) {
+                if (deviceName != defaultDeviceName) {
+                    TextButton(
+                        onClick = {
+                            onDeviceNameChange("")
+                            editing = false
+                        },
+                    ) {
+                        Text("恢复默认")
+                    }
+                }
+                Button(
+                    onClick = {
+                        onDeviceNameChange(draft)
+                        editing = false
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                ) {
+                    Text("保存")
+                }
+            }
+        } else {
+            Text(
+                deviceName,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Text(
+                "显示在电脑 Catrace Link 的设备列表和通知卡片上；默认使用手机系统名称（$defaultDeviceName）",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }
