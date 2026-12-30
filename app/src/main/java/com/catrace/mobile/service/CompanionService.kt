@@ -28,6 +28,7 @@ import com.catrace.mobile.core.PairingStore
 import com.catrace.mobile.core.RemoteCommand
 import com.catrace.mobile.core.ScreenMinuteTracker
 import com.catrace.mobile.core.describeError
+import com.catrace.mobile.core.isStaleNotification
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -72,6 +73,7 @@ class CompanionService : Service() {
         store = app.store
         activityStore = app.activityStore
         outbox = OutboxStore(File(filesDir, "outbox.json"))
+        outbox.dropStaleNotifications(System.currentTimeMillis())
         replyExecutor = ReplyExecutor(applicationContext)
         instance = this
 
@@ -218,8 +220,10 @@ class CompanionService : Service() {
     ) {
         val key = pairing.baseUrl
         val snapshot: List<CompanionRuntime.DesktopConnection>
+        val newlyConnected: Boolean
         synchronized(connectionsLock) {
             val existing = connections[key]
+            newlyConnected = connected && existing?.connected != true
             val name = pairing.desktopName.ifBlank { pairing.baseUrl }
             connections[key] = CompanionRuntime.DesktopConnection(
                 key = key,
@@ -232,6 +236,7 @@ class CompanionService : Service() {
             snapshot = connections.values.toList()
         }
         updateNotification(statusTextFrom(snapshot))
+        if (newlyConnected) wake.trySend(Unit)
         val anyConnected = snapshot.any { it.connected }
         CompanionRuntime.update { current ->
             val connectedNames = snapshot.filter { it.connected }.map { it.name }
@@ -280,6 +285,15 @@ class CompanionService : Service() {
         syncWakes.getOrPut(baseUrl) { Channel(Channel.CONFLATED) }
     }
 
+    /** Only reachable desktops receive events; unreachable pairings are skipped instead of blocking the queue. */
+    private fun connectedPairings(): List<PairingConfig> {
+        val connectedKeys = synchronized(connectionsLock) {
+            connections.values.filter { it.connected }.map { it.key }.toSet()
+        }
+        if (connectedKeys.isEmpty()) return emptyList()
+        return store.pairings.filter { it.baseUrl in connectedKeys }
+    }
+
     private fun wakeAllSync() {
         val channels = synchronized(connectionsLock) { syncWakes.values.toList() }
         channels.forEach { it.trySend(Unit) }
@@ -293,14 +307,19 @@ class CompanionService : Service() {
                 withTimeoutOrNull(2_000) { wake.receive() }
                 continue
             }
-            val pairings = store.pairings
-            if (pairings.isEmpty()) {
+            if (event.isStaleNotification(System.currentTimeMillis())) {
+                outbox.removeById(event.id)
+                continue
+            }
+            val targets = connectedPairings()
+            if (targets.isEmpty()) {
+                // Wait for a desktop to connect; each pairing loop marks connected and wakes us.
                 withTimeoutOrNull(1_000) { wake.receive() }
                 continue
             }
             var delivered = false
             var lastError: Throwable? = null
-            for (pairing in pairings) {
+            for (pairing in targets) {
                 try {
                     apiFor(pairing).postEvent(event)
                     delivered = true

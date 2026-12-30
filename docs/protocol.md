@@ -115,11 +115,14 @@ Android `NotificationListenerService` 收到新通知时上报。过滤规则：
   "postedAt": 1766200000000,
   "canReply": true,
   "replyKey": "0|com.android.mms|1|123|null|10",
+  "iconDataUrl": "data:image/png;base64,...",
+  "appIconDataUrl": "data:image/png;base64,...",
   "at": 1766200000100
 }
 ```
 
 - `replyKey`：系统通知 key，电脑回复时原样带回。
+- `iconDataUrl`：通知大图标（`Notification.getLargeIcon()`，聊天类通常是联系人头像；无则回退应用图标）压缩成 64×64 PNG data URL；`appIconDataUrl`：应用图标（包管理器的启动图标，取不到时用 `smallIcon` 着灰）同样为 data URL。宿主可缺省处理，缺失时显示首字色块。
 - `canReply`：通知是否存在可自由输入的 RemoteInput 回复动作。
 - 正文优先取 MessagingStyle 最后一条消息；群聊时格式为 `发送者：内容`。
 

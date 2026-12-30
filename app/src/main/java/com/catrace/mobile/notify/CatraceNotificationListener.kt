@@ -52,6 +52,8 @@ class CatraceNotificationListener : NotificationListenerService() {
             canReply = extracted.canReply,
             replyKey = extracted.replyKey,
             at = System.currentTimeMillis(),
+            iconDataUrl = extracted.iconDataUrl.takeIf { it.isNotEmpty() },
+            appIconDataUrl = extracted.appIconDataUrl.takeIf { it.isNotEmpty() },
         )
         CompanionService.submit(event)
     }

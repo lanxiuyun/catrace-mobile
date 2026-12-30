@@ -51,6 +51,18 @@ class OutboxStore(
         persistLocked()
     }
 
+    /** Drops queued notifications older than the replay window; returns the removed count. */
+    fun dropStaleNotifications(
+        nowMs: Long,
+        maxAgeMs: Long = STALE_NOTIFICATION_MAX_AGE_MS,
+    ): Int = synchronized(lock) {
+        val before = items.size
+        items.removeAll { it.isStaleNotification(nowMs, maxAgeMs) }
+        val removed = before - items.size
+        if (removed > 0) persistLocked()
+        removed
+    }
+
     private fun loadLocked() {
         if (!file.exists()) return
         val raw = runCatching { file.readText() }.getOrNull() ?: return

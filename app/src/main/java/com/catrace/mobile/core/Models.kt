@@ -18,6 +18,18 @@ object EventType {
     const val REPLY_RESULT = "reply-result"
 }
 
+/** Notifications older than this are dropped instead of replayed on reconnect. */
+const val STALE_NOTIFICATION_MAX_AGE_MS = 5 * 60_000L
+
+fun MobileEvent.isStaleNotification(
+    nowMs: Long,
+    maxAgeMs: Long = STALE_NOTIFICATION_MAX_AGE_MS,
+): Boolean {
+    if (type != EventType.NOTIFICATION) return false
+    val createdAt = at ?: postedAt ?: return false
+    return nowMs - createdAt > maxAgeMs
+}
+
 @Serializable
 data class MobileEvent(
     val type: String,
@@ -36,6 +48,8 @@ data class MobileEvent(
     val commandId: String? = null,
     val ok: Boolean? = null,
     val error: String? = null,
+    val iconDataUrl: String? = null,
+    val appIconDataUrl: String? = null,
 )
 
 @Serializable

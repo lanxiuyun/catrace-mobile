@@ -59,6 +59,19 @@ class OutboxStoreTest {
     }
 
     @Test
+    fun dropsStaleNotificationsButKeepsPresenceAndRecentOnes() {
+        val store = OutboxStore(temp.newFile("outbox.json"))
+        val now = 1_700_000_000_000L
+        store.enqueue(event(EventType.NOTIFICATION, "n-old").copy(at = now - 6 * 60_000L))
+        store.enqueue(event(EventType.NOTIFICATION, "n-new").copy(at = now - 60_000L))
+        store.enqueue(event(EventType.PRESENCE, "p1", screenOn = true).copy(at = now - 60 * 60_000L))
+        store.enqueue(event(EventType.REPLY_RESULT, "r1").copy(at = now - 60 * 60_000L))
+
+        assertEquals(1, store.dropStaleNotifications(now))
+        assertEquals(listOf("n-new", "p1", "r1"), store.snapshot().map { it.id })
+    }
+
+    @Test
     fun persistsAndReloadsFromDisk() {
         val file = temp.newFile("outbox.json")
         file.writeText("") // simulate empty/broken file first
