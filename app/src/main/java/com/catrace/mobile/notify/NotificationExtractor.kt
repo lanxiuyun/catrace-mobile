@@ -90,9 +90,57 @@ object NotificationExtractor {
             // Small icons are usually monochrome alpha masks; tint so they stay visible.
             runCatching { small.setTint(Color.parseColor("#5B6472")) }
         }
-        val appEncoded = encodeDrawable(appIcon ?: small)
-        val avatarEncoded = if (large != null) encodeDrawable(large).ifEmpty { appEncoded } else appEncoded
+        val appDrawable = appIcon ?: small
+        val appEncoded = encodeDrawable(appDrawable)
+        val largeEncoded = encodeDrawable(large)
+        // iconDataUrl 只表示通知自带的 largeIcon；没有或与应用图标重复时留空，
+        // 宿主只显示顶栏应用图标，不再重复画一个大头像。
+        val avatarEncoded = when {
+            largeEncoded.isEmpty() -> ""
+            appEncoded.isEmpty() -> largeEncoded
+            largeEncoded == appEncoded || visuallySame(large, appDrawable) -> ""
+            else -> largeEncoded
+        }
         return avatarEncoded to appEncoded
+    }
+
+    /** 8x8 average hash so re-encoded copies of the same icon compare equal. */
+    private fun iconHash(drawable: Drawable?): Long? {
+        if (drawable == null) return null
+        return runCatching {
+            val size = 8
+            val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bitmap)
+            drawable.setBounds(0, 0, size, size)
+            drawable.draw(canvas)
+            val pixels = IntArray(size * size)
+            bitmap.getPixels(pixels, 0, size, 0, 0, size, size)
+            bitmap.recycle()
+            val luminance = IntArray(pixels.size) { index ->
+                val pixel = pixels[index]
+                val alpha = (pixel ushr 24) and 0xff
+                if (alpha < 32) {
+                    255
+                } else {
+                    val r = (pixel ushr 16) and 0xff
+                    val g = (pixel ushr 8) and 0xff
+                    val b = pixel and 0xff
+                    (r * 299 + g * 587 + b * 114) / 1000
+                }
+            }
+            val average = luminance.average()
+            var hash = 0L
+            for (i in luminance.indices) {
+                if (luminance[i] >= average) hash = hash or (1L shl i)
+            }
+            hash
+        }.getOrNull()
+    }
+
+    private fun visuallySame(a: Drawable?, b: Drawable?): Boolean {
+        val hashA = iconHash(a) ?: return false
+        val hashB = iconHash(b) ?: return false
+        return java.lang.Long.bitCount(hashA xor hashB) <= 6
     }
 
     /**
